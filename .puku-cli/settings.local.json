@@ -1,0 +1,42 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(dotnet --version)",
+      "Bash(rm -f src/Backend/FactoryShield.Domain/Class1.cs src/Backend/FactoryShield.Application/Class1.cs src/Backend/FactoryShield.Infrastructure/Class1.cs)",
+      "Bash(mkdir -p src/Backend/FactoryShield.Domain/Entities src/Backend/FactoryShield.Domain/Enums)",
+      "Bash(dotnet build:*)",
+      "Bash(echo \"--- EXIT: $?---\")",
+      "Read(//tmp/**)",
+      "Bash(dotnet add:*)",
+      "Bash(echo \"EXIT=$?\")",
+      "Bash(dotnet restore:*)",
+      "Bash(taskkill /F /IM dotnet.exe)",
+      "Bash(cmd //c \"taskkill /F /IM dotnet.exe\")",
+      "Bash(curl -sS -m 5 http://localhost:5137/health)",
+      "Bash(curl -sS -m 5 http://localhost:5137/swagger/v1/swagger.json)",
+      "Bash(dotnet tool:*)",
+      "Bash(dotnet ef:*)",
+      "Bash(ls *.sln*)",
+      "Bash(ls src/Backend/*.sln*)",
+      "Bash(echo \"=== SignalR negotiate ===\" curl -sS -m 5 -i http://localhost:5137/hubs/notifications/negotiate?negotiateVersion=1)",
+      "Bash(find src:*)",
+      "Bash(echo \"exit=$?\")",
+      "Bash(dotnet --info)",
+      "Bash(sed -i 's/Admin\\\\.Roles\\\\./Admin.RoleNames./g' src/Backend/FactoryShield.Api/Controllers/AdminController.cs src/Backend/FactoryShield.Api/Controllers/ApproverController.cs src/Backend/FactoryShield.Api/Controllers/GovernanceController.cs src/Backend/FactoryShield.Api/Controllers/IncidentsController.cs src/Backend/FactoryShield.Api/Controllers/QrController.cs src/Backend/FactoryShield.Api/Controllers/ReportsController.cs src/Backend/FactoryShield.Api/Controllers/ResolverController.cs)",
+      "Bash(grep -n \"Admin.Roles\\\\|Admin.RoleNames\" src/Backend/FactoryShield.Api/Controllers/*.cs)",
+      "Bash(grep -rn \"HttpGet\\\\|HttpPost\\\\|HttpPut\\\\|HttpDelete\" src/Backend/FactoryShield.Api/Controllers/*.cs)",
+      "Bash(grep -l 'class ' src/Backend/FactoryShield.Infrastructure/Repositories/*.cs src/Backend/FactoryShield.Infrastructure/Identity/*.cs src/Backend/FactoryShield.Infrastructure/Time/*.cs)",
+      "Bash(while read:*)",
+      "Bash(do echo:*)",
+      "Read(//c/FACTORYSHIELD_with_OpenSpec/**)",
+      "Bash(done)",
+      "Bash(grep -rn ValidationBehavior src/Backend/FactoryShield.Application/ --include=*.cs)",
+      "Bash(grep -rn \"AddProblemDetails\\\\|UseExceptionHandler\\\\|ValidationProblemDetails\\\\|ProblemDetails\" src/Backend/FactoryShield.Api/ --include=*.cs)",
+      "Bash(grep -rn \"CreateTable\\\\|\\\\.Migration\\\\|migrationBuilder\" src/Backend/FactoryShield.Infrastructure/Persistence/Migrations/ --include=*.cs)",
+      "Bash(grep -rn Authorize src/Backend/FactoryShield.Api/Controllers/ --include=*.cs)",
+      "Bash(grep -nE \"HttpGet|HttpPost|HttpPut|HttpDelete\" src/Backend/FactoryShield.Api/Controllers/*.cs)",
+      "Bash(grep -v \"//\")",
+      "Bash(cat src/Backend/FactoryShield.Application/Common/Validators/*.cs)"
+    ]
+  }
+}
