@@ -98,6 +98,28 @@ public sealed class IncidentsController : ControllerBase
         return result is null ? NotFound() : Ok(result);
     }
 
+    // ATDD RED-PHASE STUB (REP-05) — route + RBAC are wired for real (trivial,
+    // framework-level config), but the handler behind this action is not
+    // implemented (throws NotImplementedException -> 500 via ExceptionHandlingMiddleware).
+    // See atdd-checklist-rep-05-authorized-identity-reveal.md for full acceptance criteria.
+    [HttpPost("{reference}/identity-reveal")]
+    [Microsoft.AspNetCore.Authorization.Authorize(Roles = FactoryShield.Application.Admin.RoleNames.GovernanceOrAdmin)]
+    [ProducesResponseType(typeof(FactoryShield.Application.Incidents.Commands.RevealIdentity.RevealIdentityResult), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<IActionResult> RevealIdentity(
+        [FromRoute] string reference,
+        [FromBody] RevealIdentityRequest? request,
+        CancellationToken cancellationToken)
+    {
+        var command = new FactoryShield.Application.Incidents.Commands.RevealIdentity.RevealIdentityCommand(
+            reference, request?.Reason ?? string.Empty);
+        var result = await _mediator.Send(command, cancellationToken);
+        return Ok(result);
+    }
+
     [HttpGet("dashboard-summary")]
     [Microsoft.AspNetCore.Authorization.Authorize(Roles = FactoryShield.Application.Admin.RoleNames.GovernanceOrAdmin)]
     [ProducesResponseType(typeof(DashboardSummary), StatusCodes.Status200OK)]
@@ -167,3 +189,6 @@ public sealed record CreateIncidentRequest(
     string? AffectedPersonReference = null);
 
 public sealed record CloseIncidentRequest(string? ClosureNote = null);
+
+// ATDD RED-PHASE STUB (REP-05) — see atdd-checklist-rep-05-authorized-identity-reveal.md.
+public sealed record RevealIdentityRequest(string Reason);

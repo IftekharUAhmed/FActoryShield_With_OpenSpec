@@ -31,6 +31,12 @@ public sealed class FactoryShieldDbContext : DbContext
     public DbSet<ConfigAuditLog> ConfigAuditLogs => Set<ConfigAuditLog>();
     public DbSet<ReportExportLog> ReportExportLogs => Set<ReportExportLog>();
 
+    // ATDD RED-PHASE STUB (REP-05) — no IEntityTypeConfiguration or migration exists
+    // yet. Querying/saving this DbSet against a real Postgres instance will throw
+    // (relation does not exist) until Backend adds the mapping + migration.
+    // See atdd-checklist-rep-05-authorized-identity-reveal.md.
+    public DbSet<IdentityAccessAudit> IdentityAccessAudits => Set<IdentityAccessAudit>();
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         base.OnModelCreating(modelBuilder);
