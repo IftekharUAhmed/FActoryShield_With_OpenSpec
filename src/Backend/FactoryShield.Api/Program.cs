@@ -4,15 +4,22 @@ using FactoryShield.Api.Hubs;
 using FactoryShield.Api.Infrastructure;
 using FactoryShield.Api.Middleware;
 using FactoryShield.Application;
+using FactoryShield.Application.Abstractions.Auth;
 using FactoryShield.Application.Abstractions.Common;
+using FactoryShield.Application.Abstractions.Storage;
+using FactoryShield.Application.BackgroundJobs;
 using FactoryShield.Infrastructure;
 using FactoryShield.Infrastructure.Identity;
 using FactoryShield.Infrastructure.Persistence;
+using FactoryShield.Infrastructure.Persistence.Seed;
+using Hangfire;
+using Hangfire.PostgreSql;
 using MediatR;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Tokens;
 using Microsoft.OpenApi.Models;
 using Serilog;
@@ -55,38 +62,32 @@ try
     builder.Services.AddFactoryShieldApplication();
     builder.Services.AddFactoryShieldInfrastructure(builder.Configuration);
 
-    // Bind JwtOptions + Redis options from configuration.
-    builder.Services.Configure<JwtOptions>(builder.Configuration.GetSection("Jwt"));
+    // --- Auth options (PRD §15.1) ---
+    builder.Services.AddOptions<AuthOptions>()
+        .Bind(builder.Configuration.GetSection(AuthOptions.SectionName))
+        .PostConfigure<IHostEnvironment>((opts, env) =>
+        {
+            // Demo-login is hard-disabled outside Development per PRD §15.1.
+            if (!env.IsDevelopment())
+                opts.DemoLogin.Enabled = false;
+
+            // Default to EnterpriseIdP in Production unless explicitly Local.
+            if (env.IsProduction() && opts.Mode == AuthMode.Local)
+                Log.Logger.Warning(
+                    "Auth:Mode is Local in Production. Production should set Auth:Mode=EnterpriseIdP.");
+        });
+
+    var authOptions = builder.Configuration.GetSection(AuthOptions.SectionName)
+        .Get<AuthOptions>() ?? new AuthOptions();
+    builder.Services.AddFactoryShieldAuth(authOptions);
+
+    // Legacy binding for the JWT options snapshot used by Infrastructure.
+    builder.Services.Configure<AuthOptions>(builder.Configuration.GetSection(AuthOptions.SectionName));
 
     var redisConnectionString = builder.Configuration["Redis:ConnectionString"]
                                 ?? "localhost:6379";
     builder.Services.AddSingleton<IConnectionMultiplexer>(_ =>
         RedisConnectionFactory.Build(redisConnectionString));
-
-    // --- AuthN / AuthZ ---
-    var jwtSection = builder.Configuration.GetSection("Jwt");
-    var jwtSecret = jwtSection["Secret"] ?? "dev-only-secret-please-rotate-32bytes!!";
-    var jwtIssuer = jwtSection["Issuer"] ?? "FactoryShield";
-    var jwtAudience = jwtSection["Audience"] ?? "FactoryShield.Clients";
-
-    builder.Services
-        .AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
-        .AddJwtBearer(options =>
-        {
-            options.TokenValidationParameters = new TokenValidationParameters
-            {
-                ValidateIssuer = true,
-                ValidateAudience = true,
-                ValidateLifetime = true,
-                ValidateIssuerSigningKey = true,
-                ValidIssuer = jwtIssuer,
-                ValidAudience = jwtAudience,
-                IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwtSecret)),
-                ClockSkew = TimeSpan.FromSeconds(30)
-            };
-        });
-
-    builder.Services.AddAuthorization();
 
     // --- Current user accessor ---
     builder.Services.AddHttpContextAccessor();
@@ -131,6 +132,15 @@ try
     // --- SignalR ---
     builder.Services.AddSignalR();
 
+    // InApp delivery against the SignalR hub (PRD §14).
+    builder.Services.AddScoped<FactoryShield.Application.Abstractions.Notifications.INotificationDeliveryService,
+        FactoryShield.Api.Notifications.InAppNotificationDeliveryService>();
+
+    // Real-time broadcaster used by CQRS command handlers to push dynamic
+    // payloads to the NotificationsHub the moment the lifecycle transitions.
+    builder.Services.AddScoped<FactoryShield.Application.Abstractions.Notifications.INotificationBroadcaster,
+        FactoryShield.Api.Notifications.SignalRNotificationBroadcaster>();
+
     // --- Swagger / OpenAPI ---
     builder.Services.AddSwaggerGen(c =>
     {
@@ -138,12 +148,19 @@ try
         {
             Title = "FactoryShield API",
             Version = "v1",
-            Description = "Incident management platform API — Phase 3 build."
+            Description = "Incident management platform API — Production build."
         });
+
+        // Resolve class name collisions across namespaces (e.g. types sharing a
+        // simple name like "IncidentTrendPoint" / "DashboardTrendPoint") by
+        // using the full type name as the schema id. Without this, SwaggerGen
+        // throws "Can't use schemaId ... for types ..." and /swagger/v1/swagger.json
+        // returns HTTP 500.
+        c.CustomSchemaIds(type => type.FullName);
 
         c.AddSecurityDefinition("Bearer", new OpenApiSecurityScheme
         {
-            Description = "JWT issued by /api/v1/auth/demo-login. Format: \"Bearer {token}\"",
+            Description = "JWT issued by /api/v1/auth/demo-login (Development only) or by the enterprise IdP. Format: \"Bearer {token}\"",
             Name = "Authorization",
             In = ParameterLocation.Header,
             Type = SecuritySchemeType.ApiKey,
@@ -164,6 +181,24 @@ try
 
     // --- MediatR pipeline: validation ---
     builder.Services.AddTransient(typeof(IPipelineBehavior<,>), typeof(ValidationBehavior<,>));
+
+    // --- Hangfire (PRD §17 SLA, §14 Notifications) ---
+    var hangfireConnection = builder.Configuration.GetConnectionString("FactoryShieldDb")
+        ?? "Host=localhost;Database=FactoryShieldDb;Username=postgres;Password=postgres";
+    builder.Services.AddHangfire(c => c
+        .SetDataCompatibilityLevel(CompatibilityLevel.Version_180)
+        .UseSimpleAssemblyNameTypeSerializer()
+        .UsePostgreSqlStorage(hangfireConnection, new PostgreSqlStorageOptions
+        {
+            QueuePollInterval = TimeSpan.FromSeconds(15),
+            JobExpirationCheckInterval = TimeSpan.FromHours(1)
+        }));
+
+    builder.Services.AddHangfireServer(opt =>
+    {
+        opt.WorkerCount = Math.Max(2, Environment.ProcessorCount);
+        opt.ServerName = $"factoryshield-{Environment.MachineName}";
+    });
 
     var app = builder.Build();
 
@@ -200,6 +235,18 @@ try
 
     app.UseRateLimiter();
 
+    // Hangfire dashboard — protected by Basic Auth (PRD §16/§17 observability).
+    var dashboardOptions = new DashboardOptions
+    {
+        Authorization = new[]
+        {
+            new HangfireBasicAuthFilter(
+                builder.Configuration["Hangfire:DashboardUser"] ?? "admin",
+                builder.Configuration["Hangfire:DashboardPassword"] ?? "changeme")
+        }
+    };
+    app.UseHangfireDashboard("/hangfire", dashboardOptions);
+
     // Lightweight root + health.
     app.MapGet("/", () => Results.Ok(new { service = "FactoryShield.Api", version = "v1" }));
     app.MapGet("/health", () => Results.Ok(new { status = "Healthy" }));
@@ -209,6 +256,20 @@ try
 
     app.MapControllers();
 
+    // --- Register recurring Hangfire jobs (PRD §17 — SLA, §14 — Notifications). ---
+    var slaCron = app.Services.GetRequiredService<IOptions<SlaOptions>>().Value.CronSchedule;
+    RecurringJob.AddOrUpdate<SlaMonitorWorker>(
+        recurringJobId: "sla-monitor",
+        methodCall: w => w.SweepAsync(CancellationToken.None),
+        cronExpression: slaCron,
+        queue: "default");
+
+    RecurringJob.AddOrUpdate<NotificationDeliveryWorker>(
+        recurringJobId: "notification-delivery-worker",
+        methodCall: w => w.DrainAsync(CancellationToken.None),
+        cronExpression: "*/1 * * * *", // every minute — drains the failed-delivery log.
+        queue: "default");
+
     // --- Auto-apply EF Core migrations on startup ---
     using (var scope = app.Services.CreateScope())
     {
@@ -217,6 +278,11 @@ try
         {
             await db.Database.MigrateAsync();
             Log.Information("EF Core migrations applied successfully.");
+
+            // Seeder is idempotent — safe on every cold start.
+            var seeder = scope.ServiceProvider.GetRequiredService<DatabaseSeeder>();
+            await seeder.SeedAsync();
+            Log.Information("Baseline database seeding completed.");
         }
         catch (Exception ex)
         {

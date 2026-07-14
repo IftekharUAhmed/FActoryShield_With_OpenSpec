@@ -21,4 +21,16 @@ public static class RoleNames
     public const string ResolverOrAdmin = Resolver + "," + Administrator;
     public const string GovernanceOrAdmin = MonitoringGovernance + "," + Administrator;
     public const string OperationsStaff = Approver + "," + Resolver + "," + MonitoringGovernance + "," + Administrator;
+
+    /// <summary>
+    /// Roles permitted to UPLOAD new evidence against an incident.
+    ///
+    /// Per PRD §8.2 APR-04, the Approver persona MUST be able to INSPECT
+    /// reporter-submitted evidence to make an informed decision but is
+    /// strictly READ-ONLY — they cannot upload new evidence. Approvers
+    /// therefore appear in the read-side roles (<see cref="AllRoles"/>) but
+    /// are intentionally excluded from <see cref="EvidenceUploadRoles"/>.
+    /// </summary>
+    public const string EvidenceUploadRoles =
+        Reporter + "," + Resolver + "," + MonitoringGovernance + "," + Administrator;
 }

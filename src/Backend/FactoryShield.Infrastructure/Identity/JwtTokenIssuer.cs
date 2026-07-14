@@ -1,25 +1,27 @@
 using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
 using System.Text;
+using FactoryShield.Application.Abstractions.Auth;
 using FactoryShield.Application.Abstractions.Persistence;
 using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Tokens;
 
 namespace FactoryShield.Infrastructure.Identity;
 
-public sealed class JwtOptions
-{
-    public string Issuer { get; set; } = "FactoryShield";
-    public string Audience { get; set; } = "FactoryShield.Clients";
-    public string Secret { get; set; } = "dev-only-secret-please-rotate-32bytes!!";
-    public int LifetimeHours { get; set; } = 8;
-}
-
+/// <summary>
+/// JWT issuer used in Local / Demo auth mode. Reads configuration from
+/// <see cref="AuthOptions.Jwt"/> (PRD §15.1). In EnterpriseIdP mode the API
+/// does not issue JWTs; it only validates tokens minted by the external OIDC
+/// provider, so this issuer is not registered in DI.
+/// </summary>
 public sealed class JwtTokenIssuer : ITokenIssuer
 {
-    private readonly JwtOptions _options;
+    private readonly JwtSettings _jwt;
 
-    public JwtTokenIssuer(IOptions<JwtOptions> options) => _options = options.Value;
+    public JwtTokenIssuer(IOptions<AuthOptions> options)
+    {
+        _jwt = options.Value.Jwt ?? new JwtSettings();
+    }
 
     public string IssueToken(
         Guid userId,
@@ -29,15 +31,15 @@ public sealed class JwtTokenIssuer : ITokenIssuer
     {
         var claims = BuildClaims(userId, username, roles);
 
-        var key = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(_options.Secret));
+        var key = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(_jwt.Secret));
         var creds = new SigningCredentials(key, SecurityAlgorithms.HmacSha256);
 
         var token = new JwtSecurityToken(
-            issuer: _options.Issuer,
-            audience: _options.Audience,
+            issuer: _jwt.Issuer,
+            audience: _jwt.Audience,
             claims: claims,
             notBefore: DateTime.UtcNow,
-            expires: DateTime.UtcNow.Add(lifetime ?? TimeSpan.FromHours(_options.LifetimeHours)),
+            expires: DateTime.UtcNow.Add(lifetime ?? TimeSpan.FromHours(_jwt.LifetimeHours)),
             signingCredentials: creds);
 
         return new JwtSecurityTokenHandler().WriteToken(token);

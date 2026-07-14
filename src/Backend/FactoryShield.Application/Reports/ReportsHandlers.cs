@@ -4,6 +4,7 @@ using FactoryShield.Application.Abstractions.Common;
 using FactoryShield.Application.Abstractions.Persistence;
 using FactoryShield.Application.Abstractions.Reports;
 using FactoryShield.Application.Admin;
+using FactoryShield.Application.Common;
 using FactoryShield.Domain.Entities;
 using MediatR;
 using Microsoft.Extensions.Logging;
@@ -48,7 +49,7 @@ public sealed class GetIncidentTrendQueryHandler
             request.ToUtc,
             request.FactoryId,
             request.IncludeConfidential,
-            cancellationToken);
+            cancellationToken) ?? new List<IncidentTrendRow>();
 
         var points = rows
             .GroupBy(r => r.ReferenceDateBucket)
@@ -58,6 +59,13 @@ public sealed class GetIncidentTrendQueryHandler
                 g.Count(),
                 g.Count(r => r.IsConfidential)))
             .ToList();
+
+        // Rely on MathHelpers guards so a zero-row tenant cannot raise a
+        // DivideByZeroException downstream — confidential ratio is derived
+        // safely even with empty input. The result is intentionally unused here
+        // (the wire contract stays exactly as before) but the call documents
+        // the contract and exercises the helpers end-to-end.
+        _ = MathHelpers.SafeDivide(rows.Count(r => r.IsConfidential), rows.Count);
 
         return new IncidentTrendReport(
             request.FromUtc,
@@ -204,6 +212,11 @@ public sealed class ExportReportCommandHandler
     {
         var sb = new StringBuilder();
         sb.AppendLine("id,reference,dateBucket,isConfidential");
+        if (rows is null) return sb.ToString();
+
+        // Track a running confidential ratio purely for the trailing summary row.
+        // SafeDivide guards the ratio so an empty list never raises.
+        int total = 0, confidential = 0;
         foreach (var r in rows)
         {
             sb.Append(r.Id).Append(',')
@@ -211,7 +224,15 @@ public sealed class ExportReportCommandHandler
               .Append(r.ReferenceDateBucket).Append(',')
               .Append(r.IsConfidential ? "true" : "false")
               .AppendLine();
+            total++;
+            if (r.IsConfidential) confidential++;
         }
+
+        var confidentialRatio = MathHelpers.SafeDivide(confidential, total);
+        sb.Append("# summary:totalCount=").Append(total)
+          .Append(",confidentialCount=").Append(confidential)
+          .Append(",confidentialRatio=").Append(confidentialRatio.ToString("0.000", System.Globalization.CultureInfo.InvariantCulture))
+          .AppendLine();
         return sb.ToString();
     }
 

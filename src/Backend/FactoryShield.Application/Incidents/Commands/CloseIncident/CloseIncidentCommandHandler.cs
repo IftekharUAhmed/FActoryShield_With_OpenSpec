@@ -1,5 +1,7 @@
 using FactoryShield.Application.Abstractions.Common;
+using FactoryShield.Application.Abstractions.Notifications;
 using FactoryShield.Application.Abstractions.Persistence;
+using FactoryShield.Application.Admin;
 using FactoryShield.Domain.Entities;
 using FactoryShield.Domain.Enums;
 using MediatR;
@@ -20,17 +22,20 @@ public sealed class CloseIncidentCommandHandler
     private readonly IIncidentRepository _incidentRepository;
     private readonly ICurrentUserService _currentUserService;
     private readonly IDateTime _clock;
+    private readonly INotificationBroadcaster _broadcaster;
     private readonly ILogger<CloseIncidentCommandHandler> _logger;
 
     public CloseIncidentCommandHandler(
         IIncidentRepository incidentRepository,
         ICurrentUserService currentUserService,
         IDateTime clock,
+        INotificationBroadcaster broadcaster,
         ILogger<CloseIncidentCommandHandler> logger)
     {
         _incidentRepository = incidentRepository;
         _currentUserService = currentUserService;
         _clock = clock;
+        _broadcaster = broadcaster;
         _logger = logger;
     }
 
@@ -76,10 +81,60 @@ public sealed class CloseIncidentCommandHandler
             "Actor {ActorId} closed incident {Reference}.",
             actorId, request.Reference);
 
+        // Real-time push (PRD §14). Closure is a final lifecycle event —
+        // the submitter, original approver, and governance feed all light up
+        // immediately so reporting funnel + SLA dashboards refresh.
+        await TryBroadcastClosedAsync(incident, actorId, request.ClosureNote, cancellationToken);
+
         return new CloseIncidentResult(
             IncidentId: incident.Id,
             Reference: incident.Reference,
             Status: incident.Status,
             ClosedAtUtc: now);
+    }
+
+    private async Task TryBroadcastClosedAsync(
+        Incident incident,
+        Guid actorId,
+        string? closureNote,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var targeted = new List<Guid>(capacity: 3);
+            if (incident.SubmitterId != Guid.Empty) targeted.Add(incident.SubmitterId);
+            if (incident.ApproverId is { } aid && aid != Guid.Empty) targeted.Add(aid);
+            if (incident.ResolverId is { } rid && rid != Guid.Empty) targeted.Add(rid);
+
+            var audience = new NotificationAudience(
+                UserIds: targeted.Distinct().ToArray(),
+                Roles: new[] { RoleNames.GovernanceOrAdmin });
+
+            var title = $"Incident {incident.Reference} closed";
+            var body = string.IsNullOrWhiteSpace(closureNote)
+                ? $"Incident {incident.Reference} has been closed."
+                : $"Incident {incident.Reference} closed. Note: {closureNote.Trim()}";
+
+            await _broadcaster.BroadcastAsync(
+                audience,
+                NotificationKind.IncidentClosed,
+                NotificationSeverity.Important,
+                title,
+                body,
+                incidentReference: incident.Reference,
+                incidentId: incident.Id,
+                metadata: new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["actorId"] = actorId.ToString("N"),
+                    ["status"] = incident.Status.ToString(),
+                },
+                cancellationToken: cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex,
+                "Failed to push incident-closed notification for {Reference}.",
+                incident.Reference);
+        }
     }
 }

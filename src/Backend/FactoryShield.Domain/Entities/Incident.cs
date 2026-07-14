@@ -90,6 +90,19 @@ public sealed class Incident
     private readonly List<CorrectiveAction> _correctiveActions = new();
     public IReadOnlyCollection<CorrectiveAction> CorrectiveActions => _correctiveActions.AsReadOnly();
 
+    private readonly List<EvidenceFile> _evidenceFiles = new();
+    public IReadOnlyCollection<EvidenceFile> EvidenceFiles => _evidenceFiles.AsReadOnly();
+
+    // Comments and Disputes are aggregate-scoped children surfaced for
+    // navigation; the read-side queries still execute against the
+    // dedicated CommentRepository / DisputeRepository so a navigation
+    // include can never accidentally swap in stale, unmaterialised data.
+    private readonly List<IncidentComment> _comments = new();
+    public IReadOnlyCollection<IncidentComment> Comments => _comments.AsReadOnly();
+
+    private readonly List<Dispute> _disputes = new();
+    public IReadOnlyCollection<Dispute> Disputes => _disputes.AsReadOnly();
+
     private Incident() { }
 
     public Incident(
@@ -170,6 +183,28 @@ public sealed class Incident
         ApproverId = approverId;
         ChangeStatus(IncidentStatus.Claimed);
         SlaDueAtUtc = slaDueAtUtc;
+    }
+
+    /// <summary>
+    /// Releases a claim by the current owning approver. Only the claiming
+    /// approver can release; releases from another approver are rejected
+    /// with InvalidOperationException so the controller can map to 403 /
+    /// 409. Once released the incident goes back to <c>Submitted</c> and
+    /// the SLA due time is preserved so the next claimer inherits the
+    /// existing deadline (PRD §APR-03 release path).
+    /// </summary>
+    public void ReleaseByApprover(Guid approverId)
+    {
+        if (approverId == Guid.Empty)
+            throw new ArgumentException("ApproverId is required.", nameof(approverId));
+        if (ApproverId is null)
+            throw new InvalidOperationException("Incident is not currently claimed.");
+        if (ApproverId != approverId)
+            throw new InvalidOperationException(
+                "Only the claiming approver can release this incident.");
+
+        ApproverId = null;
+        ChangeStatus(IncidentStatus.Submitted);
     }
 
     public void AssignResolver(Guid resolverId, DateTime? slaDueAtUtc = null)

@@ -1,5 +1,7 @@
 using FactoryShield.Application.Abstractions.Common;
+using FactoryShield.Application.Abstractions.Notifications;
 using FactoryShield.Application.Abstractions.Persistence;
+using FactoryShield.Application.Admin;
 using FactoryShield.Domain.Entities;
 using FactoryShield.Domain.Enums;
 using MediatR;
@@ -18,17 +20,20 @@ public sealed class ApproveApprovalCommandHandler
     private readonly IIncidentRepository _incidentRepository;
     private readonly ICurrentUserService _currentUserService;
     private readonly IDateTime _clock;
+    private readonly INotificationBroadcaster _broadcaster;
     private readonly ILogger<ApproveApprovalCommandHandler> _logger;
 
     public ApproveApprovalCommandHandler(
         IIncidentRepository incidentRepository,
         ICurrentUserService currentUserService,
         IDateTime clock,
+        INotificationBroadcaster broadcaster,
         ILogger<ApproveApprovalCommandHandler> logger)
     {
         _incidentRepository = incidentRepository;
         _currentUserService = currentUserService;
         _clock = clock;
+        _broadcaster = broadcaster;
         _logger = logger;
     }
 
@@ -101,6 +106,11 @@ public sealed class ApproveApprovalCommandHandler
             "Approver {ApproverId} approved incident {Reference} and assigned resolver {ResolverId}.",
             approverId, request.Reference, request.ResolverId);
 
+        // Real-time push (PRD §14). The assigned Resolver gets a precise
+        // per-user notification; the submitter is told their report is now
+        // approved; governance sees the approval transition.
+        await TryBroadcastApprovedAsync(incident, approverId, request.HandoffNote, cancellationToken);
+
         return new ApproveApprovalResult(
             IncidentId: incident.Id,
             Reference: incident.Reference,
@@ -108,6 +118,53 @@ public sealed class ApproveApprovalCommandHandler
             ApproverId: approverId,
             ResolverId: request.ResolverId,
             DecidedAtUtc: now);
+    }
+
+    private async Task TryBroadcastApprovedAsync(
+        Incident incident,
+        Guid approverId,
+        string? handoffNote,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var targetedUserIds = new List<Guid>(capacity: 2);
+            if (incident.ResolverId is { } rid && rid != Guid.Empty)
+                targetedUserIds.Add(rid);
+            if (incident.SubmitterId != Guid.Empty)
+                targetedUserIds.Add(incident.SubmitterId);
+
+            var audience = new NotificationAudience(
+                UserIds: targetedUserIds.Distinct().ToArray(),
+                Roles: new[] { RoleNames.GovernanceOrAdmin });
+
+            var title = $"Incident {incident.Reference} approved";
+            var body = string.IsNullOrWhiteSpace(handoffNote)
+                ? $"Incident {incident.Reference} approved and assigned to a resolver."
+                : $"Incident {incident.Reference} approved. Handoff: {handoffNote.Trim()}";
+
+            await _broadcaster.BroadcastAsync(
+                audience,
+                NotificationKind.IncidentAssigned,
+                NotificationSeverity.Important,
+                title,
+                body,
+                incidentReference: incident.Reference,
+                incidentId: incident.Id,
+                metadata: new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["approverId"] = approverId.ToString("N"),
+                    ["resolverId"] = (incident.ResolverId?.ToString("N") ?? string.Empty),
+                    ["status"] = incident.Status.ToString(),
+                },
+                cancellationToken: cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex,
+                "Failed to push incident-approved notification for {Reference}.",
+                incident.Reference);
+        }
     }
 
     private static string BuildSummary(string? handoffNote) =>

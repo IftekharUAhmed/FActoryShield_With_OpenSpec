@@ -5,6 +5,7 @@ using FactoryShield.Application.Resolver.Commands.ResolveIncident;
 using FactoryShield.Application.Resolver.Commands.SaveInvestigation;
 using FactoryShield.Application.Resolver.Dtos;
 using FactoryShield.Application.Resolver.Queries.GetAssignments;
+using FactoryShield.Application.Resolver.Queries.ListAssignableUsers;
 using MediatR;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -161,6 +162,34 @@ public sealed class ResolverController : ControllerBase
             cancellationToken);
         return Ok(result);
     }
+
+    /// <summary>
+    /// Worker-friendly CAPA owner directory (PRD RES-05).
+    ///
+    /// Returns the active users a Resolver is permitted to assign as the
+    /// owner of a corrective action: other active Resolvers plus active
+    /// Administrators. The UI dropdown renders <c>DisplayName</c> as the
+    /// human-readable label and submits the underlying <c>Guid</c> via
+    /// <c>CreateCorrectiveActionRequest.OwnerId</c>. Mirrors the structure
+    /// of <c>ResolverSummaryDto</c> on the Approver side so the frontend
+    /// can reuse the same picker UX.
+    /// </summary>
+    [HttpGet("assignable-users")]
+    [ProducesResponseType(typeof(IReadOnlyList<AssignableUserSummaryDto>), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    public async Task<IActionResult> ListAssignableUsers(
+        [FromQuery] int skip = 0,
+        [FromQuery] int take = 200,
+        CancellationToken cancellationToken = default)
+    {
+        if (_currentUser.UserId is null)
+            return Unauthorized(new { error = "Authenticated resolver required." });
+
+        var result = await _mediator.Send(
+            new ListAssignableUsersQuery(skip, take),
+            cancellationToken);
+        return Ok(result);
+    }
 }
 
 public sealed record SaveInvestigationRequest(
@@ -186,3 +215,15 @@ public sealed record CreateCorrectiveActionRequest(
 public sealed record ResolveIncidentRequest(string? ResolutionNote);
 
 public sealed record EscalateAssignmentRequest(string Reason);
+
+/// <summary>
+/// Lightweight projection returned by <c>GET /api/v1/resolver/assignable-users</c>.
+/// Same shape as <c>ResolverSummaryDto</c> on the Approver side so the
+/// frontend can reuse a single picker component for both Approver-assign-
+/// Resolver and Resolver-assign-CAPA-owner flows. No flags, no email
+/// leakage — just what the picker needs to render a worker-friendly label.
+/// </summary>
+public sealed record AssignableUserSummaryDto(
+    Guid Id,
+    string DisplayName,
+    string Username);

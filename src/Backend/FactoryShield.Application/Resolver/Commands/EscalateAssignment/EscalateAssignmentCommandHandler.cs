@@ -1,5 +1,7 @@
 using FactoryShield.Application.Abstractions.Common;
+using FactoryShield.Application.Abstractions.Notifications;
 using FactoryShield.Application.Abstractions.Persistence;
+using FactoryShield.Application.Admin;
 using FactoryShield.Domain.Entities;
 using FactoryShield.Domain.Enums;
 using MediatR;
@@ -19,17 +21,20 @@ public sealed class EscalateAssignmentCommandHandler
     private readonly IIncidentRepository _incidentRepository;
     private readonly ICurrentUserService _currentUserService;
     private readonly IDateTime _clock;
+    private readonly INotificationBroadcaster _broadcaster;
     private readonly ILogger<EscalateAssignmentCommandHandler> _logger;
 
     public EscalateAssignmentCommandHandler(
         IIncidentRepository incidentRepository,
         ICurrentUserService currentUserService,
         IDateTime clock,
+        INotificationBroadcaster broadcaster,
         ILogger<EscalateAssignmentCommandHandler> logger)
     {
         _incidentRepository = incidentRepository;
         _currentUserService = currentUserService;
         _clock = clock;
+        _broadcaster = broadcaster;
         _logger = logger;
     }
 
@@ -60,13 +65,24 @@ public sealed class EscalateAssignmentCommandHandler
         var now = _clock.UtcNow;
         var reason = request.Reason.Trim();
 
+        // Capture the pre-transition status for the timeline audit row, then
+        // atomically promote the incident to `Escalated` so the workflow
+        // state surfaces in the dashboard, in the lifecycle stepper, and on
+        // the detail header (PRD §9.1 / §8.3 RES-08). Previously this handler
+        // emitted only a timeline event and left the status on
+        // `Assigned`/`InInvestigation`, which meant the Resolver's own
+        // "Resolve Incident" button never disabled, and the Admin/Governance
+        // "Escalation Register" KPI tile would always be empty.
+        var beforeStatus = incident.Status;
+        incident.ChangeStatus(IncidentStatus.Escalated);
+
         var timelineEvent = new TimelineEvent(
             incidentId: incident.Id,
             eventType: TimelineEventType.IncidentEscalated,
             actorId: resolverId,
             occurredAtUtc: now,
-            beforeState: $"status:{incident.Status}",
-            afterState: $"status:{incident.Status};resolver:{resolverId};escalated:true",
+            beforeState: $"status:{beforeStatus}",
+            afterState: $"status:{IncidentStatus.Escalated};resolver:{resolverId};escalated:true",
             relatedEntityId: incident.Id,
             summary: $"Escalated by resolver. Reason: {reason}");
 
@@ -77,6 +93,12 @@ public sealed class EscalateAssignmentCommandHandler
             "Resolver {ResolverId} escalated incident {Reference}.",
             resolverId, request.Reference);
 
+        // Real-time push (PRD §14 — EscalationCreated is critical and cannot
+        // be muted). Governance / Admin must see every escalation; the
+        // approver chain gets a per-user ping; the submitter sees the status
+        // flip on their report.
+        await TryBroadcastEscalationAsync(incident, resolverId, reason, cancellationToken);
+
         return new EscalateAssignmentResult(
             IncidentId: incident.Id,
             Reference: incident.Reference,
@@ -84,5 +106,46 @@ public sealed class EscalateAssignmentCommandHandler
             ResolverId: resolverId,
             Reason: reason,
             EscalatedAtUtc: now);
+    }
+
+    private async Task TryBroadcastEscalationAsync(
+        Incident incident,
+        Guid resolverId,
+        string reason,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var targeted = new List<Guid>(capacity: 3);
+            if (incident.ApproverId is { } aid && aid != Guid.Empty) targeted.Add(aid);
+            if (incident.SubmitterId != Guid.Empty) targeted.Add(incident.SubmitterId);
+            targeted.Add(resolverId);
+
+            var audience = new NotificationAudience(
+                UserIds: targeted.Distinct().ToArray(),
+                Roles: new[] { RoleNames.GovernanceOrAdmin });
+
+            await _broadcaster.BroadcastAsync(
+                audience,
+                NotificationKind.EscalationCreated,
+                NotificationSeverity.Critical,
+                $"Incident {incident.Reference} escalated",
+                $"Incident {incident.Reference} was escalated. Reason: {reason}",
+                incidentReference: incident.Reference,
+                incidentId: incident.Id,
+                metadata: new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["resolverId"] = resolverId.ToString("N"),
+                    ["reason"] = reason,
+                    ["status"] = incident.Status.ToString(),
+                },
+                cancellationToken: cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex,
+                "Failed to push escalation notification for {Reference}.",
+                incident.Reference);
+        }
     }
 }

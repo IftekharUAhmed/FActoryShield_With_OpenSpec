@@ -1,5 +1,7 @@
 using FactoryShield.Application.Abstractions.Common;
+using FactoryShield.Application.Abstractions.Notifications;
 using FactoryShield.Application.Abstractions.Persistence;
+using FactoryShield.Application.Admin;
 using FactoryShield.Domain.Entities;
 using FactoryShield.Domain.Enums;
 using MediatR;
@@ -18,17 +20,20 @@ public sealed class ResolveIncidentCommandHandler
     private readonly IIncidentRepository _incidentRepository;
     private readonly ICurrentUserService _currentUserService;
     private readonly IDateTime _clock;
+    private readonly INotificationBroadcaster _broadcaster;
     private readonly ILogger<ResolveIncidentCommandHandler> _logger;
 
     public ResolveIncidentCommandHandler(
         IIncidentRepository incidentRepository,
         ICurrentUserService currentUserService,
         IDateTime clock,
+        INotificationBroadcaster broadcaster,
         ILogger<ResolveIncidentCommandHandler> logger)
     {
         _incidentRepository = incidentRepository;
         _currentUserService = currentUserService;
         _clock = clock;
+        _broadcaster = broadcaster;
         _logger = logger;
     }
 
@@ -44,7 +49,16 @@ public sealed class ResolveIncidentCommandHandler
             ?? throw new KeyNotFoundException(
                 $"Incident {request.Reference} was not found.");
 
-        if (incident.ResolverId is null || incident.ResolverId != resolverId)
+        // Higher-authority intervention (PRD §8.4 GOV-05 / §8.3 RES-08):
+        // Administrators may step in to resolve an Escalated incident that the
+        // original Resolver could not close. For all other callers we still
+        // enforce the strict "only the assigned resolver may resolve" rule.
+        var isAdminOverride = incident.Status == IncidentStatus.Escalated
+            && _currentUserService.Roles.Any(r =>
+                string.Equals(r, RoleNames.Administrator, StringComparison.Ordinal));
+
+        if (!isAdminOverride &&
+            (incident.ResolverId is null || incident.ResolverId != resolverId))
         {
             throw new UnauthorizedAccessException(
                 $"Incident {request.Reference} is not assigned to the current resolver.");
@@ -59,8 +73,10 @@ public sealed class ResolveIncidentCommandHandler
         }
 
         // PRD RES-07 prerequisite — investigation must exist before resolution.
+        // For the Admin override path (Escalated), the original Resolver's
+        // investigation is the authoritative record, so we honour it as-is.
         var investigation = await _incidentRepository.GetInvestigationAsync(incident.Id, cancellationToken);
-        if (investigation is null)
+        if (investigation is null && !isAdminOverride)
         {
             throw new InvalidOperationException(
                 $"Investigation must be saved before incident {request.Reference} can be resolved.");
@@ -90,11 +106,61 @@ public sealed class ResolveIncidentCommandHandler
             "Resolver {ResolverId} resolved incident {Reference}.",
             resolverId, request.Reference);
 
+        // Real-time push (PRD §14). Submitter sees resolution, the original
+        // approver (if any) gets the same event, governance counters tick,
+        // and the entire ops feed sees a Resolved incident immediately.
+        await TryBroadcastResolvedAsync(incident, resolverId, request.ResolutionNote, cancellationToken);
+
         return new ResolveIncidentResult(
             IncidentId: incident.Id,
             Reference: incident.Reference,
             Status: incident.Status,
             ResolverId: resolverId,
             ResolvedAtUtc: now);
+    }
+
+    private async Task TryBroadcastResolvedAsync(
+        Incident incident,
+        Guid resolverId,
+        string? resolutionNote,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var targeted = new List<Guid>(capacity: 3);
+            if (incident.SubmitterId != Guid.Empty) targeted.Add(incident.SubmitterId);
+            if (incident.ApproverId is { } aid && aid != Guid.Empty) targeted.Add(aid);
+            targeted.Add(resolverId);
+
+            var audience = new NotificationAudience(
+                UserIds: targeted.Distinct().ToArray(),
+                Roles: new[] { RoleNames.GovernanceOrAdmin });
+
+            var title = $"Incident {incident.Reference} resolved";
+            var body = string.IsNullOrWhiteSpace(resolutionNote)
+                ? $"Incident {incident.Reference} has been resolved."
+                : $"Incident {incident.Reference} resolved. Note: {resolutionNote.Trim()}";
+
+            await _broadcaster.BroadcastAsync(
+                audience,
+                NotificationKind.IncidentResolved,
+                NotificationSeverity.Important,
+                title,
+                body,
+                incidentReference: incident.Reference,
+                incidentId: incident.Id,
+                metadata: new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["resolverId"] = resolverId.ToString("N"),
+                    ["status"] = incident.Status.ToString(),
+                },
+                cancellationToken: cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex,
+                "Failed to push incident-resolved notification for {Reference}.",
+                incident.Reference);
+        }
     }
 }

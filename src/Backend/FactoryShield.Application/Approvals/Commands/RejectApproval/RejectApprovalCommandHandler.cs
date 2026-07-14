@@ -1,5 +1,7 @@
 using FactoryShield.Application.Abstractions.Common;
+using FactoryShield.Application.Abstractions.Notifications;
 using FactoryShield.Application.Abstractions.Persistence;
+using FactoryShield.Application.Admin;
 using FactoryShield.Domain.Entities;
 using FactoryShield.Domain.Enums;
 using MediatR;
@@ -17,17 +19,20 @@ public sealed class RejectApprovalCommandHandler
     private readonly IIncidentRepository _incidentRepository;
     private readonly ICurrentUserService _currentUserService;
     private readonly IDateTime _clock;
+    private readonly INotificationBroadcaster _broadcaster;
     private readonly ILogger<RejectApprovalCommandHandler> _logger;
 
     public RejectApprovalCommandHandler(
         IIncidentRepository incidentRepository,
         ICurrentUserService currentUserService,
         IDateTime clock,
+        INotificationBroadcaster broadcaster,
         ILogger<RejectApprovalCommandHandler> logger)
     {
         _incidentRepository = incidentRepository;
         _currentUserService = currentUserService;
         _clock = clock;
+        _broadcaster = broadcaster;
         _logger = logger;
     }
 
@@ -84,6 +89,11 @@ public sealed class RejectApprovalCommandHandler
             "Approver {ApproverId} rejected incident {Reference}.",
             approverId, request.Reference);
 
+        // Real-time push (PRD §14). The Reporter is the primary recipient —
+        // their status view updates immediately so the dispute path becomes
+        // actionable without a manual page refresh.
+        await TryBroadcastRejectedAsync(incident, approverId, request.Reason, cancellationToken);
+
         return new RejectApprovalResult(
             IncidentId: incident.Id,
             Reference: incident.Reference,
@@ -91,5 +101,44 @@ public sealed class RejectApprovalCommandHandler
             ApproverId: approverId,
             Reason: request.Reason.Trim(),
             DecidedAtUtc: now);
+    }
+
+    private async Task TryBroadcastRejectedAsync(
+        Incident incident,
+        Guid approverId,
+        string reason,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var audience = new NotificationAudience(
+                UserIds: incident.SubmitterId == Guid.Empty
+                    ? Array.Empty<Guid>()
+                    : new[] { incident.SubmitterId },
+                Roles: new[] { RoleNames.GovernanceOrAdmin });
+
+            await _broadcaster.BroadcastAsync(
+                audience,
+                NotificationKind.IncidentClosed, // reused — closure-like status flip; payload metadata carries the rejection context
+                NotificationSeverity.Important,
+                $"Incident {incident.Reference} rejected",
+                $"Reason: {reason.Trim()}",
+                incidentReference: incident.Reference,
+                incidentId: incident.Id,
+                metadata: new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["approverId"] = approverId.ToString("N"),
+                    ["reason"] = reason.Trim(),
+                    ["status"] = incident.Status.ToString(),
+                    ["decision"] = "rejected",
+                },
+                cancellationToken: cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex,
+                "Failed to push incident-rejected notification for {Reference}.",
+                incident.Reference);
+        }
     }
 }

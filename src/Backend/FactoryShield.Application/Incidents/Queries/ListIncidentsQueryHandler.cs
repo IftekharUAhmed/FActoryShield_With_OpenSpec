@@ -17,12 +17,22 @@ public sealed class ListIncidentsQueryHandler
         var take = Math.Clamp(request.Take, 1, 200);
         var skip = Math.Max(0, request.Skip);
 
-        var incidents = await _repository.ListAsync(
-            request.FactoryId,
-            request.Status,
-            skip,
-            take,
-            cancellationToken);
+        // Reporter-safe path: a non-empty SubmittedByUserId restricts the result
+        // set to incidents submitted by that user only (server-side RBAC — the
+        // client cannot widen this scope from the browser).
+        IReadOnlyList<Domain.Entities.Incident> incidents = request.SubmittedByUserId.HasValue
+            ? await _repository.ListBySubmitterAsync(
+                request.SubmittedByUserId.Value,
+                request.Status,
+                skip,
+                take,
+                cancellationToken)
+            : await _repository.ListAsync(
+                request.FactoryId,
+                request.Status,
+                skip,
+                take,
+                cancellationToken);
 
         return incidents
             .Select(i => new Dtos.IncidentSummary(

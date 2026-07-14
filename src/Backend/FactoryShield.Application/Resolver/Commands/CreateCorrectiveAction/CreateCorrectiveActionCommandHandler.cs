@@ -1,5 +1,7 @@
 using FactoryShield.Application.Abstractions.Common;
+using FactoryShield.Application.Abstractions.Notifications;
 using FactoryShield.Application.Abstractions.Persistence;
+using FactoryShield.Application.Admin;
 using FactoryShield.Domain.Entities;
 using FactoryShield.Domain.Enums;
 using MediatR;
@@ -17,17 +19,20 @@ public sealed class CreateCorrectiveActionCommandHandler
     private readonly IIncidentRepository _incidentRepository;
     private readonly ICurrentUserService _currentUserService;
     private readonly IDateTime _clock;
+    private readonly INotificationBroadcaster _broadcaster;
     private readonly ILogger<CreateCorrectiveActionCommandHandler> _logger;
 
     public CreateCorrectiveActionCommandHandler(
         IIncidentRepository incidentRepository,
         ICurrentUserService currentUserService,
         IDateTime clock,
+        INotificationBroadcaster broadcaster,
         ILogger<CreateCorrectiveActionCommandHandler> logger)
     {
         _incidentRepository = incidentRepository;
         _currentUserService = currentUserService;
         _clock = clock;
+        _broadcaster = broadcaster;
         _logger = logger;
     }
 
@@ -89,11 +94,58 @@ public sealed class CreateCorrectiveActionCommandHandler
             "Resolver {ResolverId} created CAPA {CapaId} for {Reference}.",
             resolverId, capa.Id, request.Reference);
 
+        // Real-time push (PRD §14). CAPA owner is notified directly when they
+        // hold the role + Governance sees the CAPA counter tick immediately.
+        await TryBroadcastCapaCreatedAsync(incident, capa, resolverId, cancellationToken);
+
         return new CreateCorrectiveActionResult(
             IncidentId: incident.Id,
             Reference: incident.Reference,
             CorrectiveActionId: capa.Id,
             Status: capa.Status,
             CreatedAtUtc: capa.CreatedAtUtc);
+    }
+
+    private async Task TryBroadcastCapaCreatedAsync(
+        Incident incident,
+        Domain.Entities.CorrectiveAction capa,
+        Guid resolverId,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var targeted = new List<Guid>(capacity: 2) { capa.OwnerId };
+            if (incident.ApproverId is { } aid && aid != Guid.Empty) targeted.Add(aid);
+
+            var audience = new NotificationAudience(
+                UserIds: targeted.Where(id => id != Guid.Empty).Distinct().ToArray(),
+                Roles: new[] { RoleNames.GovernanceOrAdmin });
+
+            await _broadcaster.BroadcastAsync(
+                audience,
+                NotificationKind.CorrectiveActionCreated,
+                NotificationSeverity.Important,
+                $"CAPA created on {incident.Reference}",
+                capa.DueAtUtc.HasValue
+                    ? $"\"{capa.Title}\" — priority {capa.Priority}, due {capa.DueAtUtc.Value:yyyy-MM-dd}."
+                    : $"\"{capa.Title}\" — priority {capa.Priority}.",
+                incidentReference: incident.Reference,
+                incidentId: incident.Id,
+                metadata: new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["resolverId"] = resolverId.ToString("N"),
+                    ["capaId"] = capa.Id.ToString("N"),
+                    ["capaStatus"] = capa.Status.ToString(),
+                    ["priority"] = capa.Priority.ToString(),
+                    ["dueAtUtc"] = capa.DueAtUtc?.ToString("O") ?? string.Empty,
+                },
+                cancellationToken: cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex,
+                "Failed to push CAPA-created notification for {Reference}.",
+                incident.Reference);
+        }
     }
 }

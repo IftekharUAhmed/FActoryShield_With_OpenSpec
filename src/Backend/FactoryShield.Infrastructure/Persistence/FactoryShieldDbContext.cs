@@ -21,7 +21,10 @@ public sealed class FactoryShieldDbContext : DbContext
     public DbSet<Incident> Incidents => Set<Incident>();
     public DbSet<CorrectiveAction> CorrectiveActions => Set<CorrectiveAction>();
     public DbSet<Investigation> Investigations => Set<Investigation>();
+    public DbSet<EvidenceFile> EvidenceFiles => Set<EvidenceFile>();
     public DbSet<TimelineEvent> TimelineEvents => Set<TimelineEvent>();
+    public DbSet<IncidentComment> IncidentComments => Set<IncidentComment>();
+    public DbSet<Dispute> Disputes => Set<Dispute>();
 
     public DbSet<Factory> Factories => Set<Factory>();
     public DbSet<Line> Lines => Set<Line>();
@@ -30,6 +33,8 @@ public sealed class FactoryShieldDbContext : DbContext
 
     public DbSet<ConfigAuditLog> ConfigAuditLogs => Set<ConfigAuditLog>();
     public DbSet<ReportExportLog> ReportExportLogs => Set<ReportExportLog>();
+
+    public DbSet<Notification> Notifications => Set<Notification>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {

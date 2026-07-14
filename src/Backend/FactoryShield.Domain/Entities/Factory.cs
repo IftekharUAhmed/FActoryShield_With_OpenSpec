@@ -47,6 +47,8 @@ public sealed class Factory
     public Line AddLine(string code, string name)
     {
         var line = new Line(Id, code, name);
+        _lines.Add(line);
+        UpdatedAtUtc = DateTime.UtcNow;
         return line;
     }
 }

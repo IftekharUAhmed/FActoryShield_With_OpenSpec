@@ -28,5 +28,15 @@ public enum TimelineEventType
     IncidentReopened = 19,
     CommentAdded = 20,
     ConfigChanged = 21,
-    IdentityViewed = 22
+    IdentityViewed = 22,
+    DisputeOpened = 23,
+    DisputeUpheld = 24,
+    DisputeRejected = 25,
+    DisputeReopened = 26,
+
+    /// <summary>
+    /// Approver voluntarily released a Claimed incident back to the
+    /// queue. Distinct from a claim being lost to a race.
+    /// </summary>
+    ApprovalReleased = 27
 }

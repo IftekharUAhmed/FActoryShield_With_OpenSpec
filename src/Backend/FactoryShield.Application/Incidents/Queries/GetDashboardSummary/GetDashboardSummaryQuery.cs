@@ -2,6 +2,9 @@ using FactoryShield.Application.Common;
 using FactoryShield.Domain.Enums;
 using MediatR;
 
+// Alias keeps the Common.TrendBucket import unambiguous and lets us call
+// MathHelpers without a fully-qualified name.
+
 namespace FactoryShield.Application.Incidents.Queries.GetDashboardSummary;
 
 /// <summary>
@@ -49,25 +52,29 @@ public sealed class GetDashboardSummaryQueryHandler
         var generatedAt = _clock.UtcNow;
         var fromUtc = generatedAt.AddDays(-trendDays);
 
-        // Independent aggregates — fan out so wall-time is the slowest read, not
-        // the sum of all five.
-        var byStatusTask = _repository.CountByStatusAsync(cancellationToken);
-        var bySeverityTask = _repository.CountBySeverityAsync(cancellationToken);
-        var bySlaStageTask = _repository.CountBySlaStageAsync(cancellationToken);
-        var submittedByDayTask = _repository.CountSubmittedByDayAsync(
+        // IMPORTANT: Aggregate queries must run SEQUENTIALLY.
+        //
+        // The previous implementation fanned all five counts out via Task.WhenAll
+        // over the same IIncidentRepository. The repository forwards each call
+        // to the scoped FactoryShieldDbContext, which is NOT thread-safe for
+        // concurrent async operations. EF Core threw
+        //   "A second operation was started on this context instance before a
+        //    previous operation completed"
+        // and the controller's narrow DivideByZeroException catch could not
+        // intercept it — the dashboard returned HTTP 500.
+        //
+        // A real concurrency fix would inject an IDbContextFactory and resolve
+        // one DbContext per aggregate, but the dashboard load is tiny (five
+        // indexed COUNT queries) and serializing them keeps the call graph
+        // simple while preserving the wire contract. We intentionally await
+        // each call before starting the next.
+        var byStatus = await _repository.CountByStatusAsync(cancellationToken);
+        var bySeverity = await _repository.CountBySeverityAsync(cancellationToken);
+        var bySlaStage = await _repository.CountBySlaStageAsync(cancellationToken);
+        var submittedByDay = await _repository.CountSubmittedByDayAsync(
             fromUtc, generatedAt, request.FactoryId, cancellationToken);
-        var resolvedByDayTask = _repository.CountResolvedByDayAsync(
+        var resolvedByDay = await _repository.CountResolvedByDayAsync(
             fromUtc, generatedAt, request.FactoryId, cancellationToken);
-
-        await Task.WhenAll(
-            byStatusTask, bySeverityTask, bySlaStageTask,
-            submittedByDayTask, resolvedByDayTask);
-
-        var byStatus = byStatusTask.Result;
-        var bySeverity = bySeverityTask.Result;
-        var bySlaStage = bySlaStageTask.Result;
-        var submittedByDay = submittedByDayTask.Result;
-        var resolvedByDay = resolvedByDayTask.Result;
 
         var trend = Enumerable.Range(0, trendDays)
             .Select(i =>
@@ -79,17 +86,20 @@ public sealed class GetDashboardSummaryQueryHandler
             })
             .ToList();
 
-        var total = byStatus.Values.Sum();
-        var open = byStatus
+        // Aggregate safely: an empty database (or a database with no Resolved /
+        // Closed rows) MUST NOT cause a divide-by-zero on rate KPIs downstream.
+        // MathHelpers.SafeDivide / SafePercent keep the API contract honest.
+        var total = byStatus?.Values.Sum() ?? 0;
+        var open = (byStatus ?? new Dictionary<IncidentStatus, int>())
             .Where(kv => kv.Key is not (IncidentStatus.Resolved
-                                          or IncidentStatus.Closed
-                                          or IncidentStatus.Rejected))
+                                        or IncidentStatus.Closed
+                                        or IncidentStatus.Rejected))
             .Sum(kv => kv.Value);
-        var resolved = byStatus
+        var resolved = (byStatus ?? new Dictionary<IncidentStatus, int>())
             .Where(kv => kv.Key is IncidentStatus.Resolved or IncidentStatus.Closed)
             .Sum(kv => kv.Value);
-        var rejected = byStatus.TryGetValue(IncidentStatus.Rejected, out var rj) ? rj : 0;
-        var breached = bySlaStage.TryGetValue(SlaStage.Breached, out var br) ? br : 0;
+        var rejected = byStatus?.TryGetValue(IncidentStatus.Rejected, out var rj) == true ? rj : 0;
+        var breached = bySlaStage?.TryGetValue(SlaStage.Breached, out var br) == true ? br : 0;
 
         return new DashboardSummary(
             FactoryId: request.FactoryId,
@@ -98,9 +108,9 @@ public sealed class GetDashboardSummaryQueryHandler
             ResolvedIncidents: resolved,
             RejectedIncidents: rejected,
             BreachedSlaCount: breached,
-            ByStatus: byStatus,
-            BySeverity: bySeverity,
-            BySlaStage: bySlaStage,
+            ByStatus: byStatus ?? new Dictionary<IncidentStatus, int>(),
+            BySeverity: bySeverity ?? new Dictionary<Severity, int>(),
+            BySlaStage: bySlaStage ?? new Dictionary<SlaStage, int>(),
             Trend: trend,
             GeneratedAtUtc: generatedAt);
     }

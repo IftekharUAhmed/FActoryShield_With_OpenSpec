@@ -1,5 +1,7 @@
 using FactoryShield.Application.Abstractions.Common;
+using FactoryShield.Application.Abstractions.Notifications;
 using FactoryShield.Application.Abstractions.Persistence;
+using FactoryShield.Application.Admin;
 using FactoryShield.Domain.Entities;
 using FactoryShield.Domain.Enums;
 using MediatR;
@@ -19,17 +21,20 @@ public sealed class ClaimApprovalCommandHandler
     private readonly IIncidentRepository _incidentRepository;
     private readonly ICurrentUserService _currentUserService;
     private readonly IDateTime _clock;
+    private readonly INotificationBroadcaster _broadcaster;
     private readonly ILogger<ClaimApprovalCommandHandler> _logger;
 
     public ClaimApprovalCommandHandler(
         IIncidentRepository incidentRepository,
         ICurrentUserService currentUserService,
         IDateTime clock,
+        INotificationBroadcaster broadcaster,
         ILogger<ClaimApprovalCommandHandler> logger)
     {
         _incidentRepository = incidentRepository;
         _currentUserService = currentUserService;
         _clock = clock;
+        _broadcaster = broadcaster;
         _logger = logger;
     }
 
@@ -97,11 +102,56 @@ public sealed class ClaimApprovalCommandHandler
             "Approver {ApproverId} claimed incident {Reference}.",
             approverId, request.Reference);
 
+        // Real-time push (PRD §14). The submitter sees the claim event so
+        // their My Reports / status view refreshes immediately; the broader
+        // approver pool is notified that this incident is now locked so
+        // duplicate-claim attempts show up on the governance feed.
+        await TryBroadcastClaimAsync(incident, approverId, cancellationToken);
+
         return new ClaimApprovalResult(
             IncidentId: incident.Id,
             Reference: incident.Reference,
             Status: incident.Status,
             ApproverId: approverId,
             ClaimedAtUtc: now);
+    }
+
+    private async Task TryBroadcastClaimAsync(
+        Incident incident,
+        Guid approverId,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var audience = new NotificationAudience(
+                UserIds: incident.SubmitterId == Guid.Empty
+                    ? Array.Empty<Guid>()
+                    : new[] { incident.SubmitterId },
+                Roles: new[]
+                {
+                    RoleNames.Approver,
+                    RoleNames.GovernanceOrAdmin
+                });
+
+            await _broadcaster.BroadcastAsync(
+                audience,
+                NotificationKind.IncidentAssigned,
+                NotificationSeverity.Info,
+                $"Incident {incident.Reference} claimed",
+                $"Approver started reviewing incident {incident.Reference}.",
+                incidentReference: incident.Reference,
+                incidentId: incident.Id,
+                metadata: new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["approverId"] = approverId.ToString("N"),
+                },
+                cancellationToken: cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex,
+                "Failed to push incident-claimed notification for {Reference}.",
+                incident.Reference);
+        }
     }
 }

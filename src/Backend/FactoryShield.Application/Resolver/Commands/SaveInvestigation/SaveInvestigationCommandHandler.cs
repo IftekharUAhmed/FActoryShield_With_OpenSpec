@@ -1,5 +1,7 @@
 using FactoryShield.Application.Abstractions.Common;
+using FactoryShield.Application.Abstractions.Notifications;
 using FactoryShield.Application.Abstractions.Persistence;
+using FactoryShield.Application.Admin;
 using FactoryShield.Domain.Entities;
 using FactoryShield.Domain.Enums;
 using MediatR;
@@ -19,17 +21,20 @@ public sealed class SaveInvestigationCommandHandler
     private readonly IIncidentRepository _incidentRepository;
     private readonly ICurrentUserService _currentUserService;
     private readonly IDateTime _clock;
+    private readonly INotificationBroadcaster _broadcaster;
     private readonly ILogger<SaveInvestigationCommandHandler> _logger;
 
     public SaveInvestigationCommandHandler(
         IIncidentRepository incidentRepository,
         ICurrentUserService currentUserService,
         IDateTime clock,
+        INotificationBroadcaster broadcaster,
         ILogger<SaveInvestigationCommandHandler> logger)
     {
         _incidentRepository = incidentRepository;
         _currentUserService = currentUserService;
         _clock = clock;
+        _broadcaster = broadcaster;
         _logger = logger;
     }
 
@@ -106,11 +111,64 @@ public sealed class SaveInvestigationCommandHandler
             "Resolver {ResolverId} saved investigation for {Reference} (firstSave={FirstSave}).",
             resolverId, request.Reference, firstSave);
 
+        // Real-time push (PRD §14). Approvers and Governance see the
+        // InInvestigation flip immediately; only the first save emits to the
+        // submitter so the reporter isn't spammed by investigation edits.
+        await TryBroadcastInvestigationSavedAsync(
+            incident, resolverId, firstSave, cancellationToken);
+
         return new SaveInvestigationResult(
             IncidentId: incident.Id,
             Reference: incident.Reference,
             InvestigationId: investigation.Id,
             Status: incident.Status,
             SavedAtUtc: now);
+    }
+
+    private async Task TryBroadcastInvestigationSavedAsync(
+        Incident incident,
+        Guid resolverId,
+        bool firstSave,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var targeted = new List<Guid>(capacity: 2);
+            if (firstSave && incident.SubmitterId != Guid.Empty) targeted.Add(incident.SubmitterId);
+            if (incident.ApproverId is { } aid && aid != Guid.Empty) targeted.Add(aid);
+
+            var audience = new NotificationAudience(
+                UserIds: targeted.Distinct().ToArray(),
+                Roles: new[] { RoleNames.GovernanceOrAdmin });
+
+            var title = firstSave
+                ? $"Investigation started on {incident.Reference}"
+                : $"Investigation updated on {incident.Reference}";
+            var body = firstSave
+                ? $"Resolver opened an investigation for incident {incident.Reference}."
+                : $"Investigation progress was updated for incident {incident.Reference}.";
+
+            await _broadcaster.BroadcastAsync(
+                audience,
+                NotificationKind.InvestigationSaved,
+                NotificationSeverity.Info,
+                title,
+                body,
+                incidentReference: incident.Reference,
+                incidentId: incident.Id,
+                metadata: new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["resolverId"] = resolverId.ToString("N"),
+                    ["status"] = incident.Status.ToString(),
+                    ["firstSave"] = firstSave ? "true" : "false",
+                },
+                cancellationToken: cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex,
+                "Failed to push investigation-saved notification for {Reference}.",
+                incident.Reference);
+        }
     }
 }

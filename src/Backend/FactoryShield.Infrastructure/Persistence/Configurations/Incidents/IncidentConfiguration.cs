@@ -101,6 +101,11 @@ public sealed class IncidentConfiguration : IEntityTypeConfiguration<Incident>
             .HasForeignKey(c => c.IncidentId)
             .OnDelete(DeleteBehavior.Cascade);
 
+        b.HasMany(x => x.EvidenceFiles)
+            .WithOne(e => e.Incident)
+            .HasForeignKey(e => e.IncidentId)
+            .OnDelete(DeleteBehavior.Cascade);
+
         // Performance indexes for common query patterns (PRD 10.4 / 11 — list APIs, SLA filters).
         b.HasIndex(x => x.FactoryId);
         b.HasIndex(x => x.Status);

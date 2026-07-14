@@ -42,6 +42,16 @@ public sealed class ExceptionHandlingMiddleware
                 string.Join("; ", ex.Errors.Select(e => e.ErrorMessage)));
             await WriteValidationProblemAsync(context, ex);
         }
+        catch (InvalidOperationException ex)
+        {
+            // Domain invariant violations (maker-checker, status guards,
+            // claim-lost races, idempotency-key reuse) → 409 Conflict.
+            // We log at Warning because these are expected user-driven
+            // outcomes, not server faults.
+            _logger.LogWarning(ex, "Conflict on {Path}: {Message}", context.Request.Path, ex.Message);
+            await WriteProblemAsync(
+                context, StatusCodes.Status409Conflict, "Conflict", ex.Message);
+        }
         catch (KeyNotFoundException ex)
         {
             _logger.LogWarning(ex, "Resource not found on {Path}", context.Request.Path);
