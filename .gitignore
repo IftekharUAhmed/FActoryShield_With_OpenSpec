@@ -480,3 +480,11 @@ $RECYCLE.BIN/
 
 # Vim temporary swap files
 *.swp
+_bmad/
+.claude/
+
+# Playwright automation (automation/)
+automation/node_modules/
+automation/playwright-report/
+automation/test-results/
+automation/.auth/

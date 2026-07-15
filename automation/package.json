@@ -1,0 +1,24 @@
+{
+  "name": "factoryshield-automation",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Playwright-based API/UI automation for FactoryShield. Planning-phase scaffold only — see automation/README.md for status. No tests are runnable yet: no deployed/reproducible environment exists (Phase 2 trigger) and no Figma-informed UI stories exist (Phase 3 trigger).",
+  "scripts": {
+    "test": "playwright test",
+    "test:p0": "playwright test --grep @p0",
+    "test:p0p1": "playwright test --grep \"@p0|@p1\"",
+    "test:api": "playwright test --grep @api",
+    "test:ui": "playwright test --grep @ui",
+    "test:epic": "playwright test --grep",
+    "report": "playwright show-report"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.48.0",
+    "@faker-js/faker": "^9.0.0",
+    "dotenv": "^16.4.0",
+    "typescript": "^5.6.0"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
