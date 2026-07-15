@@ -1,0 +1,46 @@
+flowchart TD
+    PRD["docs/FACTORYSHIELD_PRD.md<br/>(your input)"]
+
+    PRD --> S1
+
+    subgraph WF["Test Design Workflow — run by Murat"]
+        direction TB
+        S1["Step 1<br/>Detect Mode<br/>(System-level vs Epic-level)"]
+        S2["Step 2<br/>Load Context<br/>(read PRD + knowledge base)"]
+        S3["Step 3<br/>Risk & Testability<br/>(score risks P×I, find gaps)"]
+        S4["Step 4<br/>Coverage Plan<br/>(turn risks into P0-P3 scenarios)"]
+        S5["Step 5<br/>Generate Output<br/>(write final files)"]
+        S1 --> S2 --> S3 --> S4 --> S5
+    end
+
+    S1 -. updates .-> PROG
+    S2 -. updates .-> PROG
+    S3 -. updates .-> PROG
+    S4 -. updates .-> PROG
+    S5 -. finalizes .-> PROG
+
+    PROG["test-design-progress.md<br/>internal checkpoint file<br/>(lets the workflow resume if interrupted)"]
+
+    S5 ==> ARCH
+    S5 ==> QA
+    S5 ==> HANDOFF
+
+    ARCH["test-design-architecture.md<br/>risk register + testability gaps"]
+    QA["test-design-qa.md<br/>53 scenarios, P0-P3, execution plan"]
+    HANDOFF["test-design/bmad-handoff.md<br/>P0s mapped to future acceptance criteria"]
+
+    ARCH --> ARCHTEAM["Architect / Backend Lead<br/>must decide: RBAC model, offline-sync<br/>contract, RTO/RPO targets"]
+    QA --> QATEAM["QA — you<br/>your working document going forward"]
+    HANDOFF --> FUTURE["Future workflow:<br/>create-epics-and-stories"]
+
+    classDef input fill:#2d5a8c,stroke:#1a3a5c,color:#fff
+    classDef process fill:#3d3d5c,stroke:#2a2a44,color:#fff
+    classDef internal fill:#5c5c5c,stroke:#3d3d3d,color:#fff,stroke-dasharray: 4 3
+    classDef output fill:#2d7a5c,stroke:#1a5c3d,color:#fff
+    classDef audience fill:#8c5a2d,stroke:#5c3a1a,color:#fff
+
+    class PRD input
+    class S1,S2,S3,S4,S5 process
+    class PROG internal
+    class ARCH,QA,HANDOFF output
+    class ARCHTEAM,QATEAM,FUTURE audience
